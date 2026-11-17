@@ -1,13 +1,26 @@
 from fastapi import FastAPI
 from pydantic import BaseModel
+import json
 import os
 import httpx
+from redis.asyncio import Redis
 from app.database import get_connection, init_db
 
 app = FastAPI(title="Personal Assistant")
 
 OWNER = os.getenv("APP_OWNER", "anonymous")
 SECRET_KEY = os.getenv("APP_SECRET", "default_secret")
+
+
+REDIS_URL = os.getenv("REDIS_URL")
+CACHE_TTL = int(os.getenv("CACHE_TTL", "120"))
+redis_client = Redis.from_url(REDIS_URL, decode_responses=True) if REDIS_URL else None
+
+
+@app.on_event("shutdown")
+async def close_cache():
+    if redis_client is not None:
+        await redis_client.aclose()
 
 
 class Note(BaseModel):
@@ -71,7 +84,15 @@ WEATHER_CODES: dict[int, str] = {
 
 @app.get("/weather/{city}")
 async def weather(city: str):
+    cache_key = f"weather:{OWNER}:{city.lower()}"
     try:
+        if redis_client is not None:
+            cached = await redis_client.get(cache_key)
+            if cached is not None:
+                result = json.loads(cached)
+                result["source"] = "cache"
+                return result
+
         async with httpx.AsyncClient(timeout=5.0) as client:
             geo_resp = await client.get(
                 "https://geocoding-api.open-meteo.com/v1/search",
@@ -100,7 +121,7 @@ async def weather(city: str):
 
             code = weather_data.get("weather_code", -1)
 
-            return {
+            result = {
                 "city": city_name,
                 "country": country,
                 "coordinates": {"lat": lat, "lon": lon},
@@ -109,8 +130,24 @@ async def weather(city: str):
                 "wind_km_h": weather_data["wind_speed_10m"],
                 "condition": WEATHER_CODES.get(code, f"Code {code}"),
             }
+            result["source"] = "api"
+            if redis_client is not None:
+                await redis_client.setex(cache_key, CACHE_TTL, json.dumps(result))
+            return result
     except Exception as e:
         return {"error": f"Failed to get weather: {type(e).__name__}: {e}"}
+
+
+@app.get("/cache/stats")
+async def cache_stats():
+    prefix = f"weather:{OWNER}:"
+    keys = await redis_client.keys(f"{prefix}*") if redis_client is not None else []
+    return {
+        "owner": OWNER,
+        "ttl_seconds": CACHE_TTL,
+        "cached_count": len(keys),
+        "cached_cities": sorted(key.removeprefix(prefix) for key in keys),
+    }
 
 
 @app.post("/notes")

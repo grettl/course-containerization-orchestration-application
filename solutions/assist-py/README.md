@@ -426,3 +426,26 @@ docker run --rm --network rekun-backend alpine:latest ping -c 2 rekun-postgres
 ### Результат
 
 В ходе работы настроены PostgreSQL, постоянное хранение заметок с помощью Docker volume, bind mount и отдельная сеть Docker. Проверено сохранение заметок после пересоздания контейнера приложения и взаимодействие контейнеров по внутренней сети.
+
+## Лабораторная работа 4. Docker Compose
+
+Ассистент, PostgreSQL и Redis запускаются через Docker Compose. PostgreSQL хранит заметки, а Redis кэширует ответы о погоде на 120 секунд.
+
+Из папки `solutions/assist-py` скопируйте `.env.example` в `.env`, заполните `APP_SECRET` и `POSTGRES_PASSWORD` и запустите сервисы:
+
+```bash
+docker compose up -d --build --wait
+docker compose ps
+```
+
+Ассистент доступен на порту `8028`, PostgreSQL — на `5458`, Redis — на `6398`. Состояние приложения можно проверить через `/health`, а записи кэша — через `/cache/stats`. При пустом кэше первый запрос к `/weather/Moscow` вернёт `source: api`, повторный — `source: cache`.
+
+Для запуска трёх экземпляров ассистента:
+
+```bash
+docker compose down
+docker compose -f docker-compose.yml -f docker-compose.scale.yml up -d --build --wait --scale app=3
+docker compose -f docker-compose.yml -f docker-compose.scale.yml ps
+```
+
+У каждого экземпляра будет свой порт на компьютере. Все три используют общий Redis.
