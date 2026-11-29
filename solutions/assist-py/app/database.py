@@ -3,6 +3,7 @@ import psycopg2
 
 def get_connection():
     return psycopg2.connect(
+        connect_timeout=3,
         host=os.getenv("DB_HOST", "host.docker.internal"),
         port=int(os.getenv("DB_PORT", "5458")),
         dbname=os.getenv("DB_NAME", "rekun28"),

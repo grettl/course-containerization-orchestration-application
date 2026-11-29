@@ -449,3 +449,115 @@ docker compose -f docker-compose.yml -f docker-compose.scale.yml ps
 ```
 
 У каждого экземпляра будет свой порт на компьютере. Все три используют общий Redis.
+
+## Kubernetes — лабораторная работа №5
+
+Приложение FastAPI, PostgreSQL и Redis развёрнуты в локальном
+кластере kind. Ветка: `lab-5`.
+
+Персональные параметры: ИСУ 467228, префикс `rekun`,
+APP_OWNER — Рекун Ирина, база данных — `rekun28`.
+
+### Подготовка
+
+Нужны Docker, kind и kubectl, совместимый с Kubernetes 1.35.
+Все команды выполняются из `solutions/assist-py/`.
+
+```bash
+kind create cluster --name rekun-lab5 --image kindest/node:v1.35.0 --wait 120s
+docker build -t rekun-assistant:lab5 .
+docker pull postgres:15
+docker pull redis:7-alpine
+kind load docker-image rekun-assistant:lab5 postgres:15 redis:7-alpine --name rekun-lab5
+```
+
+### Конфигурация и секреты
+
+Обычные настройки находятся в `k8s/app-configmap.yaml`.
+Создайте локальный Secret по образцу:
+
+```bash
+cp k8s/app-secret.example.yaml k8s/app-secret.yaml
+chmod 600 k8s/app-secret.yaml
+nano k8s/app-secret.yaml
+```
+
+Замените оба значения `replace-me` своими учебными значениями.
+APP_SECRET задаётся по формуле из задания.
+Настоящий `app-secret.yaml` исключён из Git.
+
+### Запуск
+
+Сначала примените конфигурацию и Secret, затем остальные ресурсы:
+
+```bash
+kubectl apply -f k8s/app-configmap.yaml -f k8s/app-secret.yaml
+
+kubectl apply \
+  -f k8s/postgres-pvc.yaml \
+  -f k8s/postgres-service.yaml \
+  -f k8s/postgres-deployment.yaml \
+  -f k8s/redis-service.yaml \
+  -f k8s/redis-deployment.yaml \
+  -f k8s/app-deployment.yaml \
+  -f k8s/app-service.yaml
+
+kubectl rollout status deployment/rekun-postgres --timeout=120s
+kubectl rollout status deployment/rekun-redis --timeout=120s
+kubectl rollout status deployment/rekun-app --timeout=120s
+kubectl get pods,services,pvc
+```
+
+Не применяйте весь каталог через `kubectl apply -f k8s/`:
+в нём находится пример Secret с тем же именем ресурса,
+который может перезаписать настоящие значения.
+
+### Доступ и проверка
+
+```bash
+kubectl port-forward service/rekun-app 8028:5458 --address 127.0.0.1
+```
+
+Оставьте команду работающей. Swagger: http://localhost:8028/docs.
+
+Во втором терминале:
+
+```bash
+curl -fsS http://127.0.0.1:8028/
+curl -fsS http://127.0.0.1:8028/health
+kubectl logs deployment/rekun-app --tail=50
+kubectl describe pod -l app=rekun-app
+```
+
+Проверки:
+- GET `/`: приветствие, hostname пода и server_time.
+- GET `/health`: database=true, redis=true, статус healthy.
+- GET `/weather/London`: первый ответ source=api,
+  повторный в течение 120 секунд — source=cache.
+- POST `/notes` с JSON `{"text":"Проверка Kubernetes"}`:
+  заметка сохраняется; GET `/notes` возвращает её.
+
+Service приложения имеет тип NodePort, порт 30028.
+Для доступа из Windows через WSL используется port-forward.
+
+### Хранение данных и пробы
+
+PostgreSQL использует PVC `rekun-postgres-data` объёмом 1 GiB.
+Данные сохраняются при замене пода БД, пока сохраняется том.
+Удаление кластера kind не сохраняет эти данные.
+
+Readiness проверяет готовность приложения принимать запросы.
+При неудаче под исключается из готовых адресов Service.
+Liveness после серии неудачных проверок перезапускает контейнер.
+Обе пробы обращаются к `/health` на порту 5458.
+
+После изменения ConfigMap переменные окружения обновляются
+через перезапуск подов:
+
+```bash
+kubectl apply -f k8s/app-configmap.yaml
+kubectl rollout restart deployment/rekun-app
+kubectl rollout status deployment/rekun-app
+```
+
+После замены пода заново запустите port-forward.

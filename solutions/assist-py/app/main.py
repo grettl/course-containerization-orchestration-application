@@ -1,4 +1,7 @@
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
+from datetime import datetime, timezone
+import socket
 from pydantic import BaseModel
 import json
 import os
@@ -36,6 +39,8 @@ def startup():
 async def root():
     return {
         "message": f"👋 Привет, {OWNER}!",
+        "hostname": socket.gethostname(),
+        "server_time": datetime.now(timezone.utc).isoformat(),
         "service": "personal-assistant",
         "version": "1.0",
         "endpoints": ["/me", "/notes", "/weather/{city}", "/secret/{key}"],
@@ -44,7 +49,37 @@ async def root():
 
 @app.get("/health")
 async def health():
-    return {"status": "healthy", "owner": OWNER}
+    db_ok = False
+    redis_ok = False
+
+    try:
+        conn = get_connection()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1")
+                db_ok = cur.fetchone()[0] == 1
+        finally:
+            conn.close()
+    except Exception:
+        pass
+
+    try:
+        if redis_client is not None:
+            redis_ok = bool(await redis_client.ping())
+    except Exception:
+        pass
+
+    healthy = db_ok and redis_ok
+    return JSONResponse(
+        status_code=200 if healthy else 503,
+        content={
+            "status": "healthy" if healthy else "unhealthy",
+            "owner": OWNER,
+            "hostname": socket.gethostname(),
+            "database": db_ok,
+            "redis": redis_ok,
+        },
+    )
 
 
 @app.get("/me")

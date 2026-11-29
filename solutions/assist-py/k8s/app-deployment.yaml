@@ -1,0 +1,48 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rekun-app
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: rekun-app
+  template:
+    metadata:
+      labels:
+        app: rekun-app
+    spec:
+      containers:
+        - name: app
+          image: rekun-assistant:lab5
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 5458
+          envFrom:
+            - configMapRef:
+                name: rekun-app-config
+          env:
+            - name: APP_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: rekun-app-secret
+                  key: APP_SECRET
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: rekun-app-secret
+                  key: POSTGRES_PASSWORD
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 5458
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 5458
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            timeoutSeconds: 5
