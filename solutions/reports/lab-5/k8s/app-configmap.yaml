@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rekun-app-config
+data:
+  APP_OWNER: "Рекун Ирина"
+  REDIS_URL: "redis://rekun-redis:6379/0"
+  CACHE_TTL: "120"
+  DB_HOST: "rekun-postgres"
+  DB_PORT: "5432"
+  DB_NAME: "rekun28"
+  DB_USER: "rekun"
+  POSTGRES_DB: "rekun28"
+  POSTGRES_USER: "rekun"

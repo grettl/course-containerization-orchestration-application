@@ -30,3 +30,4 @@ site/
 *.synctex.gz
 /materials/report-latex/*.pdf
 /solutions/assist-py/k8s/app-secret.yaml
+*:Zone.Identifier*

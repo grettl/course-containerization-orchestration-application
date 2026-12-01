@@ -1,0 +1,139 @@
+\reportelement{Введение}
+Цель работы --- развернуть приложение из лабораторной работы №4 в локальном кластере Kubernetes. Вместо Docker Compose используются Deployment, Service, ConfigMap, Secret и PersistentVolumeClaim. Необходимо проверить доступность PostgreSQL и Redis, кэширование погоды, сохранение заметок и пробы работоспособности приложения.
+
+Работа выполнена в Ubuntu 22.04.5 LTS под WSL2. Для локального кластера использован kind версии 0.33.0. Версии сервера Kubernetes и клиента kubectl приведены к 1.35.0. Приложение написано на Python с использованием FastAPI.
+
+\begin{table}[H]
+\caption{Персональные параметры}
+\begin{tabularx}{\linewidth}{|p{.40\linewidth}|X|}\hline
+Параметр & Значение \\\hline
+Обучающийся & Рекун Ирина Данииловна \\\hline
+Номер ИСУ & 467228 \\\hline
+Персональный префикс & rekun \\\hline
+APP\_OWNER & Рекун Ирина \\\hline
+Имя базы данных & rekun28 \\\hline
+Секретный ключ & По формуле задания: secret + 28 + rekun \\\hline
+\end{tabularx}
+\end{table}
+
+Исходный код размещён в ветке \texttt{lab-5} репозитория:
+\begin{center}\url{https://github.com/grettl/course-containerization-orchestration-application/tree/lab-5}\end{center}
+
+\chapter{Подготовка кластера и образа}
+\section{Создание локального кластера}
+Kubernetes поддерживает заданное состояние приложения: запускает нужное количество подов и заменяет их при удалении или сбое. В этой работе kind создаёт одноузловой кластер внутри Docker. Узел кластера и под приложения выполняют разные роли: узел предоставляет среду запуска, а под содержит контейнер приложения.
+
+Из ветки \texttt{lab-4} создана ветка \texttt{lab-5}. Кластер получил имя \texttt{rekun-lab5}. Для его узла использован имеющийся Docker-образ \texttt{kindest/node:v1.35.0}. На рисунке~\ref{fig:01_cluster_creation} показано успешное создание кластера.
+\shot{01_cluster_creation}{Создание кластера rekun-lab5}
+Команда \texttt{kubectl} обращается к API Kubernetes и позволяет просматривать и изменять ресурсы кластера. Контекст \texttt{kind-rekun-lab5} определяет кластер, с которым работает клиент. После запуска проверены версии клиента и сервера, состояние узла и системных подов. Узел находится в состоянии Ready, системные поды --- Running (рисунок~\ref{fig:02_cluster_status}).
+\shot{02_cluster_status}{Проверка узла и системных подов Kubernetes}
+
+\clearpage
+\section{Подготовка образа приложения}
+Перед сборкой обновлены ответы приложения. В корневой маршрут добавлены имя узла выполнения и текущее время сервера. Маршрут /health проверяет соединение с PostgreSQL запросом SELECT 1 и доступность Redis командой PING. При неудачной проверке возвращается HTTP 503, при успешной --- HTTP 200.
+
+Для соединения с PostgreSQL установлен тайм-аут подключения 3 секунды. Приложение собрано в образ \texttt{rekun-assistant:lab5} и загружено в узел kind. Результат сборки и начало загрузки образа показаны на рисунке~\ref{fig:03_image_build_load}; последующий запуск пода подтверждает доступность образа в кластере.
+\shot{03_image_build_load}{Сборка образа приложения и загрузка в kind}
+Образ содержит приложение и установленные зависимости, а контейнер является его запущенным экземпляром. Docker-образ из среды хоста нужно отдельно загрузить в kind, поскольку узел кластера использует собственное хранилище образов. Образы PostgreSQL 15 и Redis 7-alpine также загружены в кластер из локального Docker. В манифестах задана политика IfNotPresent, позволяющая использовать уже загруженные образы.
+
+\chapter{Развёртывание сервисов}
+\section{PostgreSQL и Redis}
+Для PostgreSQL и Redis созданы отдельные Deployment с одной репликой и внутренние Service типа ClusterIP. Deployment описывает желаемое состояние подов и управляет ими через ReplicaSet. Если управляемый под удалить, Kubernetes создаст замену. При сбое отдельного контейнера его может перезапустить kubelet в том же поде. Приложение обращается к базе по имени \texttt{rekun-postgres}, к Redis --- по имени \texttt{rekun-redis}. Service предоставляет постоянное имя и адрес, хотя IP пода при замене может измениться. Он выбирает поды по меткам, совпадающим с его selector. ClusterIP обеспечивает доступ внутри кластера; внешний порт базы для связи с FastAPI не требуется.
+
+PostgreSQL использует PVC \texttt{rekun-postgres-data} объёмом 1 GiB с режимом ReadWriteOnce. Том подключён к каталогу данных базы. Статус Bound подтверждает выделение хранилища. Оба пода находятся в состоянии Running и имеют готовность 1/1 (рисунок~\ref{fig:04_postgres_redis}).
+\shot{04_postgres_redis}{PostgreSQL, Redis и постоянное хранилище}
+PVC является запросом на хранилище, а файлы базы находятся в выделенном для него томе. Это отличается от хранения данных только в файловой системе контейнера. Данные PostgreSQL сохраняются при замене пода, пока сохраняется соответствующий том. Удаление локального кластера kind не обеспечивает сохранение данных за его пределами.
+
+\clearpage
+\section{Приложение FastAPI}
+Для приложения создан Deployment \texttt{rekun-app}. Контейнер использует образ \texttt{rekun-assistant:lab5} и слушает порт 5458. Обычные параметры поступают из ConfigMap; ключ приложения и пароль БД --- из Secret.
+
+Service приложения имеет тип NodePort с портом 30028. Для открытия приложения из Windows через WSL используется проброс порта Service: локальный порт 8028 направляется на порт 5458 приложения.
+
+На рисунке~\ref{fig:05_application_running} показано, что все три Deployment имеют готовую реплику, а поды приложения, PostgreSQL и Redis находятся в состоянии Running. На момент проверки перезапусков контейнеров не было. Значение READY 1/1 означает, что единственный контейнер пода готов. Один только статус Running не гарантирует готовности обслуживать запросы: её дополнительно проверяет readiness-проба.
+\shot{05_application_running}{Готовность приложения, базы данных и кэша}
+
+\chapter{Проверка работы приложения}
+\section{Приветствие и состояние зависимостей}
+Проверены маршруты GET / и GET /health. Корневой ответ содержит приветствие «Рекун Ирина», поле hostname с именем пода Kubernetes и поле server\_time. В ответе /health получены status=healthy, database=true и redis=true (рисунок~\ref{fig:06_root_health}).
+\shot{06_root_health}{Ответы приложения и проверка PostgreSQL и Redis}
+После обновления APP\_OWNER в ConfigMap выполнен перезапуск Deployment. Новый под получил имя \texttt{rekun-app-7cb4bdfdf-qj6lt}, видимое в ответах API. Имя пода может меняться при обновлении Deployment. Поле hostname формируется через \texttt{socket.gethostname()} в \texttt{app/main.py}. Приложение берёт имя владельца из APP\_OWNER. Если PostgreSQL или Redis недоступны, /health возвращает HTTP 503; успешные ответы на рисунке подтверждают доступность обеих зависимостей.
+
+\clearpage
+\section{Проверка кэширования погоды}
+Через Swagger выполнен GET /weather/London. Первый ответ содержит source=api, повторный --- source=cache. В обработчике weather сначала выполняется поиск ключа через Redis GET. При отсутствии ключа приложение обращается к внешнему API и сохраняет ответ через SETEX. Время хранения задано в ConfigMap: CACHE\_TTL=120 секунд. После его истечения следующий запрос снова обращается к API.
+
+\begin{figure}[H]\centering
+\includegraphics[width=.65\linewidth,height=.28\textheight,keepaspectratio]{graphics/07_weather_api.png}
+\caption{Получение погоды из API}\label{fig:07_weather_api}
+\end{figure}
+\begin{figure}[H]\centering
+\includegraphics[width=.65\linewidth,height=.28\textheight,keepaspectratio]{graphics/08_weather_cache.png}
+\caption{Получение погоды из кэша}\label{fig:08_weather_cache}
+\end{figure}
+
+\clearpage
+\section{Сохранение и чтение заметок}
+Через POST /notes создана заметка «Проверка PostgreSQL в Kubernetes --- Рекун». Приложение вернуло status=saved, идентификатор 1 и общее количество заметок 1 (рисунок~\ref{fig:09_note_create}).
+\begin{figure}[H]\centering
+\includegraphics[width=.34\linewidth]{graphics/09_note_create.png}
+\caption{Успешное сохранение заметки}\label{fig:09_note_create}
+\end{figure}
+Затем выполнен GET /notes. В ответе получена созданная заметка и count=1 (рисунок~\ref{fig:10_notes_list}). Таким образом проверены запись и чтение данных через PostgreSQL.
+\begin{figure}[H]\centering
+\includegraphics[width=.82\linewidth,height=.29\textheight,keepaspectratio]{graphics/10_notes_list.png}
+\caption{Чтение списка заметок}\label{fig:10_notes_list}
+\end{figure}
+В \texttt{app/database.py} создаётся подключение к БД и таблица notes. Обработчики в \texttt{app/main.py} используют INSERT для записи и SELECT для чтения. Заметки хранятся в PostgreSQL; Redis используется для кэша погоды.
+
+
+\chapter{Пробы и конфигурация}
+\section{Readiness и liveness}
+В контейнер приложения добавлены HTTP-пробы по адресу /health на порту 5458. Readiness запускается после задержки 5 секунд с периодом 10 секунд. Liveness запускается после задержки 15 секунд с периодом 20 секунд. Тайм-аут каждой пробы --- 5 секунд.
+
+Readiness определяет, готов ли под принимать запросы. Если проверка не проходит, под исключается из готовых адресов Service. Liveness используется для обнаружения неработоспособности контейнера и его перезапуска после серии неудачных проверок.
+
+На рисунке~\ref{fig:11_probes_ready} видны обе пробы и условия пода. Ready и ContainersReady имеют значение True. Пробы описаны в \texttt{k8s/app-deployment.yaml}. Проверка состояния задана в Kubernetes отдельно от Docker HEALTHCHECK: наличие HEALTHCHECK в образе не заменяет эти пробы.
+\shot{11_probes_ready}{Настройки проб и готовность пода}
+В данной работе обе пробы проверяют также доступность зависимостей, поскольку используют один маршрут /health. При длительной недоступности PostgreSQL или Redis это может привести к перезапуску контейнера приложения.
+
+\clearpage
+\section{ConfigMap и Secret}
+В ConfigMap \texttt{rekun-app-config} сохранены APP\_OWNER, адрес Redis, время жизни кэша и параметры подключения к PostgreSQL. После применения конфигурации и перезапуска приложения проверены значения переменных внутри контейнера (рисунок~\ref{fig:12_configmap}). Переменные окружения считываются процессом при запуске, поэтому изменение ConfigMap потребовало замены пода. Проверка через \texttt{kubectl exec} подтверждает, что новое имя доступно запущенному приложению.
+\shot{12_configmap}{ConfigMap и переменные окружения приложения}
+Secret \texttt{rekun-app-secret} содержит ключ приложения и пароль PostgreSQL. Пароль передаётся приложению как DB\_PASSWORD через ссылку на ключ Secret. Настоящий файл app-secret.yaml исключён из Git; в репозитории размещён только app-secret.example.yaml со значениями replace-me. ConfigMap хранит обычную конфигурацию, а Secret предназначен для чувствительных значений. Представление данных Secret в base64 само по себе не является шифрованием. Пароли в отчёте не выводятся.
+
+\chapter{Оформление репозитория}
+\section{Состав манифестов}
+В каталоге \texttt{solutions/assist-py/k8s/} подготовлены манифесты, перечисленные в таблице~\ref{tab:manifests}. Каждый файл описывает один ресурс. Копии опубликованных манифестов включены в каталог k8s комплекта исходников отчёта; настоящий Secret в комплект не включён.
+\begin{table}[H]
+\caption{Файлы Kubernetes}\label{tab:manifests}
+\begingroup\small\setstretch{1.12}
+\begin{tabularx}{\linewidth}{|p{.48\linewidth}|X|}\hline
+Файл & Назначение \\\hline
+\texttt{app-configmap.yaml} & Несекретные настройки \\\hline
+\texttt{app-secret.example.yaml} & Пример Secret \\\hline
+\texttt{app-deployment.yaml} & Приложение и пробы \\\hline
+\texttt{app-service.yaml} & Доступ к приложению \\\hline
+\texttt{postgres-deployment.yaml} & Запуск PostgreSQL \\\hline
+\texttt{postgres-service.yaml} & Внутренний адрес БД \\\hline
+\texttt{postgres-pvc.yaml} & Постоянное хранилище БД \\\hline
+\texttt{redis-deployment.yaml} & Запуск Redis \\\hline
+\texttt{redis-service.yaml} & Внутренний адрес Redis \\\hline
+\end{tabularx}\endgroup
+\end{table}
+В README добавлен раздел Kubernetes: подготовка образов, создание Secret, порядок применения ресурсов, открытие Swagger и проверки API. Пример Secret применяется только после заполнения; применение всего каталога без исключения примера может перезаписать рабочий Secret.
+
+\clearpage
+\section{Публикация ветки}
+Изменения приложения, манифесты, README и правило исключения Secret сохранены коммитом \texttt{9558256} «Добавлена лабораторная работа 5: Kubernetes». Коммит содержит 13 файлов. Ветка \texttt{lab-5} отправлена в удалённый репозиторий (рисунок~\ref{fig:13_git_push}).
+\shot{13_git_push}{Отправка ветки lab-5 на GitHub}
+Адрес результата:
+\begin{center}\url{https://github.com/grettl/course-containerization-orchestration-application/tree/lab-5}\end{center}
+
+\reportelement{Заключение}
+В локальном кластере Kubernetes развёрнуто приложение FastAPI с PostgreSQL и Redis. Для управления подами использованы Deployment, для связи --- Service. Несекретные параметры вынесены в ConfigMap, чувствительные значения --- в Secret. Для данных PostgreSQL выделено постоянное хранилище через PVC.
+
+Подтверждены готовность всех трёх подов, работа маршрутов / и /health, получение погоды из API и повторное чтение из Redis, сохранение и получение заметок через PostgreSQL. В ответах приложения отображается имя пода Kubernetes. Настроены readiness- и liveness-пробы, проверено условие Ready=True. Исходные файлы опубликованы в ветке lab-5.
+
+В процессе работы версия kubectl согласована с версией сервера Kubernetes. После изменения APP\_OWNER выполнен перезапуск Deployment, чтобы новое значение стало доступно процессу приложения.
