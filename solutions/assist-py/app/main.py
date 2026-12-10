@@ -42,7 +42,7 @@ async def root():
         "hostname": socket.gethostname(),
         "server_time": datetime.now(timezone.utc).isoformat(),
         "service": "personal-assistant",
-        "version": "1.0",
+        "version": "1.1",
         "endpoints": ["/me", "/notes", "/weather/{city}", "/secret/{key}"],
     }
 
