@@ -3,7 +3,7 @@ kind: Deployment
 metadata:
   name: rekun-app
 spec:
-  replicas: 1
+  replicas: 4
   selector:
     matchLabels:
       app: rekun-app
@@ -12,9 +12,16 @@ spec:
       labels:
         app: rekun-app
     spec:
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app: rekun-app
       containers:
         - name: app
-          image: rekun-assistant:lab5
+          image: ghcr.io/grettl/course-containerization-orchestration-application:sha-1ac7d32
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 5458
