@@ -1,0 +1,223 @@
+% Титульный лист
+\thispagestyle{empty}
+\begin{center}
+\fontsize{12}{14}\selectfont
+Министерство науки и высшего образования Российской Федерации\\[0.2em]
+ФЕДЕРАЛЬНОЕ ГОСУДАРСТВЕННОЕ АВТОНОМНОЕ\\
+ОБРАЗОВАТЕЛЬНОЕ УЧРЕЖДЕНИЕ ВЫСШЕГО ОБРАЗОВАНИЯ\\
+НАЦИОНАЛЬНЫЙ ИССЛЕДОВАТЕЛЬСКИЙ УНИВЕРСИТЕТ\\
+ИТМО\\
+ITMO University
+
+\vspace{2.1cm}
+{\mdseries\fontsize{16}{19}\selectfont ЛАБОРАТОРНАЯ РАБОТА №6}
+\end{center}
+
+\vspace{1.0cm}
+\noindent По дисциплине Контейнеризация и оркестрация приложений\\[0.35em]
+Тема работы Развёртывание приложения в двухузловом кластере K3s с использованием CI/CD\\[0.35em]
+Обучающийся Рекун Ирина Данииловна\\[0.35em]
+Номер ИСУ 467228\\[0.35em]
+Факультет прикладной информатики\\[0.35em]
+Группа К3320\\[0.35em]
+Направление подготовки 11.03.02 Инфокоммуникационные технологии и системы связи\\[0.35em]
+Образовательная программа Программирование в инфокоммуникационных системах
+
+\vspace{1.0cm}
+\noindent
+\begin{tabularx}{\textwidth}{@{}Xccc@{}}
+Обучающийся & \rule{2.6cm}{0.4pt} & \rule{3.0cm}{0.4pt} & \underline{\makebox[4.1cm][c]{Рекун И. Д.}} \\
+& {\small (дата)} & {\small (подпись)} & {\small (Ф.И.О.)} \\[0.6cm]
+Руководитель & \rule{2.6cm}{0.4pt} & \rule{3.0cm}{0.4pt} & \underline{\makebox[4.1cm][c]{Аминов Н. С.}} \\
+& {\small (дата)} & {\small (подпись)} & {\small (Ф.И.О.)}
+\end{tabularx}
+
+\vfill
+\begin{center}
+Санкт-Петербург 2026
+\end{center}
+\clearpage
+
+% Содержание
+\pagenumbering{arabic}
+\setcounter{page}{2}
+\thispagestyle{fancy}
+\renewcommand{\contentsname}{СОДЕРЖАНИЕ}
+\tableofcontents
+\clearpage
+
+\section*{ВВЕДЕНИЕ}
+\addcontentsline{toc}{section}{ВВЕДЕНИЕ}
+Цель работы — развернуть приложение из лабораторной работы №5 в кластере Kubernetes из двух узлов и настроить автоматическую сборку образа. Необходимо проверить работу приложения, PostgreSQL и Redis, распределение запросов между репликами, обновление и откат приложения.
+
+Работа выполнена в VirtualBox на двух виртуальных машинах с Ubuntu Server 22.04.5 LTS. Для создания кластера использован K3s, для сборки образов — GitHub Actions, для их хранения — GitHub Container Registry (GHCR).
+
+\begin{table}[H]
+\centering
+\caption{Параметры виртуальных машин и кластера}
+\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{4.4cm}|X|}
+\hline
+Параметр & Значение \\ \hline
+Узел управления & \textrm{rekun-master}, 10.10.6.10 \\ \hline
+Рабочий узел & \textrm{rekun-worker}, 10.10.6.11 \\ \hline
+Операционная система & Ubuntu Server 22.04.5 LTS \\ \hline
+Внутренняя сеть VirtualBox & \textrm{lab6-net} \\ \hline
+Kubernetes-дистрибутив & K3s v1.37.3+k3s1 \\ \hline
+Среда выполнения контейнеров & containerd 2.3.7-k3s1 \\ \hline
+Приложение & Python, FastAPI, порт 5458 \\ \hline
+\end{tabularx}
+\end{table}
+
+Исходный код размещён в ветке lab-6 репозитория:
+
+\noindent\href{https://github.com/grettl/course-containerization-orchestration-application/tree/lab-6}{github.com/grettl/course-containerization-orchestration-application}
+
+\clearpage
+\section{Подготовка виртуальных машин и сети}
+\subsection{Создание внутренней сети}
+В VirtualBox созданы две виртуальные машины: rekun-master и rekun-worker. На каждой настроены два сетевых адаптера. NAT нужен для доступа в Интернет и скачивания пакетов. Внутренняя сеть lab6-net нужна для связи виртуальных машин между собой.
+
+Для master задан адрес 10.10.6.10, для worker — 10.10.6.11. В конфигурации K3s указаны параметры node-ip (адрес узла), advertise-address (адрес сервера) и flannel-iface (интерфейс для обмена трафиком подов). Благодаря этому узлы взаимодействуют через внутреннюю сеть.
+
+\begin{figure}[H]\centering\includegraphics[width=0.96\textwidth,height=0.27\textheight,keepaspectratio]{02_internal_network.png}\caption{Настройка внутренней сети lab6-net в VirtualBox}\end{figure}
+\begin{figure}[H]\centering\includegraphics[width=0.96\textwidth,height=0.22\textheight,keepaspectratio]{03_master_network_config.png}\caption{Сетевые параметры master и состояние службы K3s}\end{figure}
+
+\clearpage
+\subsection{Подготовка рабочего узла}
+На рабочей машине настроен сетевой интерфейс и включена служба SSH для управления из терминала. Токен присоединения к кластеру передан с master на worker через SCP. Сам токен в отчёте не приводится, поскольку он нужен для авторизации нового узла.
+
+\begin{figure}[H]\centering\includegraphics[width=0.88\textwidth,height=0.22\textheight,keepaspectratio]{04_worker_network_ssh.png}\caption{Адрес рабочего узла и активная служба SSH}\end{figure}
+
+\section{Установка K3s и создание кластера}
+\subsection{Установка узла управления}
+На первой виртуальной машине установлен K3s Server. Master отвечает за управление кластером: хранит его состояние, принимает команды kubectl и назначает поды на узлы. После установки проверена служба k3s и наличие master в списке узлов. Роль control-plane означает, что узел выполняет функции управления.
+
+\begin{figure}[H]\centering\includegraphics[width=0.96\textwidth,height=0.29\textheight,keepaspectratio]{01_k3s_master_install.png}\caption{Установка K3s и проверка узла управления}\end{figure}
+
+\clearpage
+\subsection{Подключение рабочего узла}
+На второй машине установлен K3s Agent. Для присоединения к кластеру использованы адрес сервера и токен, полученный на master. После запуска службы k3s-agent рабочий узел появился в кластере. Worker выполняет назначенные ему поды.
+
+Команда kubectl get nodes -o wide показывает IP-адреса, версии и состояние узлов. Статус Ready у обоих узлов означает, что они готовы выполнять задачи.
+
+\begin{figure}[H]\centering\includegraphics[width=0.96\textwidth,height=0.30\textheight,keepaspectratio]{05_worker_k3s_agent.png}\caption{Установка K3s Agent на рабочем узле}\end{figure}
+\begin{figure}[H]\centering\includegraphics[width=0.98\textwidth,height=0.18\textheight,keepaspectratio]{06_cluster_nodes_ready.png}\caption{Оба узла кластера находятся в состоянии Ready}\end{figure}
+
+\clearpage
+\section{Настройка CI/CD и публикация образа}
+\subsection{Рабочий процесс GitHub Actions}
+В репозитории создан файл .github/workflows/ci.yml. При отправке изменений в ветки main и lab-6 запускается GitHub Actions. В рабочем процессе два задания: test проверяет приложение, build-and-push собирает образ и отправляет его в GHCR. Сборка выполняется после успешного прохождения тестов.
+
+CI позволяет проверять изменения автоматически. GHCR — это реестр, в котором хранятся готовые образы. Каждый узел кластера может скачать один и тот же образ, поэтому не нужно отдельно собирать приложение на master и worker.
+
+\begin{figure}[H]\centering\includegraphics[width=0.94\textwidth,height=0.34\textheight,keepaspectratio]{08_github_actions_workflow.png}\caption{Файл ci.yml с настройками запуска GitHub Actions}\end{figure}
+
+\clearpage
+\subsection{Сборка и публикация в GHCR}
+После отправки коммита 5e77296 оба задания GitHub Actions завершились успешно. В GHCR появился образ с тегом sha-5e77296. Тег с коротким SHA указывает, из какого коммита собран образ. В отличие от latest, такой тег позволяет однозначно выбрать нужную версию приложения и вернуться к ней при откате.
+
+Успешный запуск CI: \href{https://github.com/grettl/course-containerization-orchestration-application/actions/runs/48627752301}{запуск №1}.
+
+\begin{figure}[H]\centering\includegraphics[width=0.96\textwidth,height=0.30\textheight,keepaspectratio]{09_ci_success.png}\caption{Успешное выполнение заданий test и build-and-push}\end{figure}
+\begin{figure}[H]\centering\includegraphics[width=0.96\textwidth,height=0.34\textheight,keepaspectratio]{10_ghcr_package.png}\caption{Опубликованный контейнерный образ в GitHub Container Registry}\end{figure}
+
+\clearpage
+\section{Развёртывание приложения и зависимостей}
+\subsection{PostgreSQL, Redis и постоянное хранилище}
+PostgreSQL хранит заметки, а Redis используется для кэширования погоды. Для каждого сервиса созданы Deployment и Service типа ClusterIP. Приложение обращается к ним по именам rekun-postgres и rekun-redis внутри кластера. Доступ к базе и Redis извне не требуется.
+
+Master получил метку role=db, worker — role=app. Для PostgreSQL задан nodeSelector: role=db, поэтому база работает на master. Для самого приложения такое ограничение не задано: его поды могут размещаться на обоих узлах.
+
+Для PostgreSQL создан PVC rekun-postgres-data на 1 GiB. Статус Bound означает, что запрос на хранилище связан с томом. При пересоздании пода базы данные сохраняются на томе local-path, привязанном к узлу. Redis используется как кэш и отдельного постоянного тома не имеет.
+
+\begin{figure}[H]\centering\includegraphics[width=0.98\textwidth,height=0.14\textheight,keepaspectratio]{07_node_labels.png}\caption{Метки узлов кластера}\end{figure}
+\begin{figure}[H]\centering\includegraphics[width=0.98\textwidth,height=0.24\textheight,keepaspectratio]{11_postgres_redis_pvc.png}\caption{Запущенные PostgreSQL и Redis, PVC в состоянии Bound}\end{figure}
+
+\clearpage
+\subsection{Deployment приложения и Service NodePort}
+Deployment rekun-app поддерживает четыре реплики приложения. Каждая реплика — отдельный под с экземпляром FastAPI. Если число подов уменьшится, Deployment создаст недостающие. Контейнер слушает порт 5458, а Service типа NodePort открывает порт 30028 на каждом узле. Поэтому к приложению можно обращаться через любой из двух узлов.
+
+Readiness-проба определяет, можно ли направлять запросы в под. Liveness-проба проверяет, работает ли контейнер, и при повторных неудачах вызывает его перезапуск. Обе проверки используют маршрут /health.
+
+Правило topologySpreadConstraints распределяет поды по именам узлов (kubernetes.io/hostname). Параметр maxSkew: 1 ограничивает разницу числа реплик; DoNotSchedule не позволяет разместить новый под с нарушением ограничения.
+
+\begin{figure}[H]\centering\includegraphics[width=0.98\textwidth,height=0.29\textheight,keepaspectratio]{12_app_deployment_nodeport.png}\caption{Четыре реплики приложения в состоянии Running и Service NodePort}\end{figure}
+
+\clearpage
+\section{Проверка работы приложения}
+\subsection{Доступность приложения и зависимостей}
+Командой curl проверены маршруты / и /health. В ответе первого маршрута отображается имя пода (hostname), поэтому можно определить, какая реплика обработала запрос. Маршрут /health возвращает healthy, database=true и redis=true. Это показывает, что приложение работает и имеет доступ к обеим зависимостям.
+
+\begin{figure}[H]\centering\includegraphics[width=0.98\textwidth,height=0.22\textheight,keepaspectratio]{13_api_health.png}\caption{Ответ корневого маршрута и проверка состояния PostgreSQL и Redis}\end{figure}
+
+\subsection{Распределение запросов между репликами}
+Для проверки балансировки выполнено 20 запросов через NodePort. В ответах получены имена всех четырёх разных подов. Service выбирает готовые поды по метке app=rekun-app и направляет запросы к ним. Поэтому запросы к одному адресу могут попадать в разные реплики. Равное количество запросов на каждый под при такой проверке не обязательно.
+
+\begin{figure}[H]\centering\includegraphics[width=0.88\textwidth,height=0.27\textheight,keepaspectratio]{14_load_balancing.png}\caption{Ответы разных реплик приложения на последовательные запросы}\end{figure}
+
+\clearpage
+\subsection{Проверка кэширования погоды и заметок}
+Первый запрос к /weather/Moscow содержит source=api: данных в кэше ещё нет, поэтому приложение обращается к внешнему API. Второй запрос через другой узел возвращает source=cache. Все реплики используют общий Redis. Время хранения записи (CACHE\_TTL) — 120 секунд.
+
+Через master выполнен POST к /notes, затем через worker — GET к тому же маршруту. Получена созданная заметка. Это подтверждает, что данные записываются в общую PostgreSQL, а не хранятся отдельно в каждом поде.
+
+\begin{figure}[H]\centering\includegraphics[width=0.98\textwidth,height=0.16\textheight,keepaspectratio]{15_weather_cache.png}\caption{Первый запрос погоды из API и повторный ответ из Redis-кэша}\end{figure}
+\begin{figure}[H]\centering\includegraphics[width=0.92\textwidth,height=0.18\textheight,keepaspectratio]{16_notes_post_get.png}\caption{Создание заметки через POST и её чтение через GET}\end{figure}
+
+\clearpage
+\section{Обновление приложения и обслуживание узлов}
+\subsection{Обновление до версии 1.1 и откат}
+В коммите 1ac7d32 версия изменена с 1.0 на 1.1. GitHub Actions собрал новый образ sha-1ac7d32. Команда kubectl set image обновила образ в Deployment. При Rolling Update старые поды постепенно заменяются новыми без остановки всех реплик сразу.
+
+Команда kubectl rollout status подтвердила обновление, GET / вернул версию 1.1. Через kubectl rollout history просмотрены ревизии, а kubectl rollout undo вернула версию 1.0. Затем вновь установлен образ версии 1.1.
+
+Успешный запуск CI: \href{https://github.com/grettl/course-containerization-orchestration-application/actions/runs/48634660605}{запуск №2}.
+
+\begin{figure}[H]\centering\includegraphics[width=0.92\textwidth,height=0.14\textheight,keepaspectratio]{17_ci_version_11.png}\caption{Успешный запуск CI после обновления приложения до версии 1.1}\end{figure}
+\begin{figure}[H]\centering\includegraphics[width=0.98\textwidth,height=0.28\textheight,keepaspectratio]{18_version_11_response.png}\caption{Обновление Deployment и ответ приложения с версией 1.1}\end{figure}
+\begin{figure}[H]\centering\includegraphics[width=0.98\textwidth,height=0.15\textheight,keepaspectratio]{19_rollback.png}\caption{Откат Deployment к предыдущей ревизии}\end{figure}
+
+\clearpage
+\subsection{Проверка обслуживания рабочего узла}
+Рабочий узел выведен из планирования командой kubectl drain rekun-worker. Drain запрещает размещать новые поды на узле и выселяет с него обычные поды. Виртуальная машина при этом не выключалась.
+
+Две реплики приложения остались в состоянии Pending из-за правила topologySpreadConstraints. Две другие реплики продолжили работу на master. Redis запустился на master, PostgreSQL осталась доступна. Проверки /health, / и /notes подтвердили работу приложения и сохранность заметки.
+
+Команда kubectl uncordon rekun-worker снова разрешила планирование. Две ожидающие реплики запустились на worker, и приложение вернулось к четырём работающим подам. Это проверка планового обслуживания узла, а не аварийного выключения машины.
+
+\begin{figure}[H]\centering\includegraphics[width=0.98\textwidth,height=0.18\textheight,keepaspectratio]{20_worker_drain.png}\caption{Освобождение рабочего узла командой drain}\end{figure}
+\begin{figure}[H]\centering\includegraphics[width=0.98\textwidth,height=0.23\textheight,keepaspectratio]{21_pending_topology.png}\caption{Причина состояния Pending в событиях планировщика}\end{figure}
+\begin{figure}[H]\centering\includegraphics[width=0.98\textwidth,height=0.19\textheight,keepaspectratio]{22_worker_uncordon.png}\caption{Возврат worker в планирование и восстановление подов}\end{figure}
+
+\clearpage
+\section{Конфигурация и фиксация результатов}
+\subsection{ConfigMap и Secret}
+ConfigMap rekun-app-config содержит обычные настройки приложения: APP\_OWNER, CACHE\_TTL, адреса PostgreSQL и Redis. Secret rekun-app-secret содержит пароль базы данных и ключ приложения. Secret позволяет отделить чувствительные данные от обычных настроек. Значения секретов в отчёт не включены.
+
+\begin{figure}[H]\centering\includegraphics[width=0.98\textwidth,height=0.31\textheight,keepaspectratio]{23_configmap_secret.png}\caption{Параметры ConfigMap и наличие ключей Secret}\end{figure}
+\clearpage
+\subsection{Параметры Deployment}
+Команда kubectl describe deployment rekun-app показывает, откуда контейнер получает переменные окружения, какие пробы настроены, какой образ используется и сколько реплик доступно. По результатам проверки доступны все четыре реплики, используется образ версии 1.1.
+
+В строках Replicas видно требуемое и доступное количество реплик. В описании также указаны Liveness и Readiness, а в Environment — источники переменных окружения. Это позволяет проверить, что приложение действительно использует ConfigMap и Secret.
+
+\begin{figure}[H]\centering\includegraphics[width=0.98\textwidth,height=0.49\textheight,keepaspectratio]{24_deployment_description.png}\caption{Описание Deployment: четыре доступные реплики и topology spread constraint}\end{figure}
+
+\clearpage
+\subsection{Проверка ресурсов и сохранение изменений в Git}
+Команда kubectl get nodes показала два узла в состоянии Ready. Команда kubectl get deployments подтвердила четыре готовые реплики приложения и по одной реплике PostgreSQL и Redis. Команда kubectl get services показывает типы сервисов и их порты: NodePort 30028 для приложения и ClusterIP для зависимостей. PVC базы имеет статус Bound. Таким образом проверено состояние основных ресурсов кластера.
+
+Локальная ветка lab-6 синхронизирована с удалённой веткой командой git merge --ff-only. В манифесте приложения указан образ sha-1ac7d32, четыре реплики и правило распределения. Для PostgreSQL сохранена привязка к master.
+
+Проверка git diff --check не выявила ошибок. Команда kubectl apply --dry-run=server проверяет манифесты на сервере, но не изменяет ресурсы кластера. Оба манифеста прошли проверку. Изменения сохранены в коммите fe0e658 и отправлены в ветку lab-6.
+
+\begin{figure}[H]\centering\includegraphics[width=0.98\textwidth,height=0.23\textheight,keepaspectratio]{25_final_cluster_resources.png}\caption{Итоговое состояние узлов, Deployment, Service и PVC}\end{figure}
+\begin{figure}[H]\centering\includegraphics[width=0.98\textwidth,height=0.15\textheight,keepaspectratio]{26_git_fast_forward.png}\caption{Синхронизация локальной ветки с удалённой веткой lab-6}\end{figure}
+\begin{figure}[H]\centering\includegraphics[width=0.98\textwidth,height=0.13\textheight,keepaspectratio]{27_server_dry_run.png}\caption{Успешная серверная проверка Kubernetes-манифестов}\end{figure}
+
+\clearpage
+\section*{ЗАКЛЮЧЕНИЕ}
+\addcontentsline{toc}{section}{ЗАКЛЮЧЕНИЕ}
+В ходе работы создан кластер K3s из двух узлов. В нём развёрнуто приложение FastAPI с четырьмя репликами, PostgreSQL и Redis. Проверены доступ через NodePort, распределение запросов между подами, кэширование погоды и хранение заметок в общей базе данных.
+
+С помощью GitHub Actions настроена сборка образа и его публикация в GHCR. Выполнены обновление приложения до версии 1.1, откат до 1.0 и повторное обновление. Проверено поведение подов при временном выводе рабочего узла из планирования и его возврате. Итоговые манифесты сохранены в ветке lab-6.

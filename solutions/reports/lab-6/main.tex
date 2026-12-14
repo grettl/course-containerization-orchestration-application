@@ -1,0 +1,39 @@
+\documentclass[14pt,a4paper]{extarticle}
+\usepackage{fontspec}
+% Use Times New Roman when installed; Liberation Serif is a metrically compatible fallback.
+\IfFontExistsTF{Times New Roman}{\newcommand{\reportfont}{Times New Roman}}{\newcommand{\reportfont}{Liberation Serif}}
+\setmainfont{\reportfont}
+\setsansfont{\reportfont}
+\setmonofont{\reportfont}
+\usepackage{polyglossia}
+\setdefaultlanguage{russian}
+\setotherlanguage{english}
+\newfontfamily\cyrillicfont{\reportfont}
+\newfontfamily\cyrillicfonttt{\reportfont}
+\newfontfamily\cyrillicfontsf{\reportfont}
+
+\usepackage{gost}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{booktabs}
+\usepackage{url}
+\usepackage{xurl}
+\urlstyle{same}
+\usepackage{hyperref}
+\hypersetup{colorlinks=false,pdfborder={0 0 0}}
+\usepackage{enumitem}
+\usepackage{placeins}
+\usepackage{microtype}
+\graphicspath{{graphics/}}
+\setcounter{secnumdepth}{2}
+\setcounter{tocdepth}{2}
+\sloppy
+\emergencystretch=2em
+\renewcommand{\arraystretch}{1.2}
+\AtBeginDocument{\renewcommand{\contentsname}{СОДЕРЖАНИЕ}\renewcommand{\figurename}{Рисунок}}
+\AtBeginDocument{\renewcommand{\bfseries}{\mdseries}\renewcommand{\ttfamily}{\rmfamily}}
+\begin{document}
+\input{Paper.tex}
+\end{document}
